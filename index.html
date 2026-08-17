@@ -1,0 +1,826 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3D модель системы сбора и очистки воды</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #cfe0ee; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; }
+    #scene { position: fixed; inset: 0; }
+    #scene canvas { display: block; width: 100%; height: 100%; }
+    .nav {
+      position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+      z-index: 10; display: flex; gap: 5px; padding: 5px;
+      max-width: calc(100vw - 20px); overflow-x: auto; scrollbar-width: none;
+      background: rgba(255,255,255,.72); border: 1px solid rgba(20,50,80,.14);
+      border-radius: 12px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    }
+    .nav::-webkit-scrollbar { display: none; }
+    .nav button {
+      flex: 0 0 auto; border: 0; border-radius: 8px; padding: 8px 11px;
+      background: transparent; color: #5b6b7d; font: 500 12px/1.2 inherit;
+      cursor: pointer; white-space: nowrap;
+    }
+    .nav button:hover { background: rgba(13,127,191,.08); color: #101a26; }
+    .nav button.on { background: #0d7fbf; color: #fff; }
+    @media (max-width: 700px) {
+      .nav { left: 8px; right: 8px; bottom: 8px; transform: none; max-width: none; }
+      .nav button { padding: 8px 10px; font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="scene"></div>
+  <nav class="nav" aria-label="Секции модели">
+  <button data-view="overview" class="on">Обзор</button>
+  <button data-view="city">Город</button>
+  <button data-view="tanks">Резервуар</button>
+  <button data-view="pre">Предфильтры</button>
+  <button data-view="membrane">Мембрана</button>
+  <button data-view="clean">Бак чистой воды</button>
+  <button data-view="uv">УФ</button>
+</nav>
+  <script src="https://unpkg.com/three@0.128.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+  <script>
+(function () {
+  'use strict';
+
+  // ============================================================ БАЗА СЦЕНЫ
+  var container = document.getElementById('scene');
+  var scene = new THREE.Scene();
+
+  var camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.5, 4000);
+  camera.position.set(-260, 430, 760);
+
+  var renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  container.appendChild(renderer.domElement);
+
+  var controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.06;
+  controls.maxDistance = 1600;
+  controls.minDistance = 10;
+  controls.target.set(0, -10, 0);
+
+  function rand(a, b) { return a + Math.random() * (b - a); }
+
+  function skyTexture(stops) {
+    var c = document.createElement('canvas');
+    c.width = 4; c.height = 256;
+    var g = c.getContext('2d');
+    var grad = g.createLinearGradient(0, 0, 0, 256);
+    stops.forEach(function (s) { grad.addColorStop(s[0], s[1]); });
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 4, 256);
+    var t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  var skyDay = skyTexture([[0, '#5b8fc9'], [0.5, '#9dc4e4'], [0.8, '#cfe3f2'], [1, '#eaf2f8']]);
+  var skyNight = skyTexture([[0, '#02040a'], [0.45, '#071023'], [0.72, '#0d1e38'], [1, '#16324f']]);
+
+  scene.fog = new THREE.FogExp2(0xbdd6ea, 0.00055);
+
+  var hemi = new THREE.HemisphereLight(0xcfe4f7, 0x59564c, 1.0);
+  scene.add(hemi);
+  var sun = new THREE.DirectionalLight(0xfff2df, 1.5);
+  sun.position.set(-180, 260, 220);
+  scene.add(sun);
+  var fillLight = new THREE.DirectionalLight(0x9fc0e0, 0.45);
+  fillLight.position.set(200, 120, -180);
+  scene.add(fillLight);
+
+  // Labels removed for clean model view.
+  function addLabel() { return null; }
+
+  // ============================================================ РАЗМЕТКА МИРА
+  // Модель сделана как архитектурный РАЗРЕЗ: всё ближе CUT_Z срезано,
+  // поэтому видно, что резервуар лежит прямо ПОД городом.
+  var CUT_Z = 20;
+  var CITY_X0 = -235, CITY_X1 = -45, CITY_Z0 = -95;
+  var HALL_X0 = -215, HALL_X1 = -70, HALL_Z0 = -70;
+  var HALL_FLOOR = -78, HALL_CEIL = -16;
+  var WATER_Y = -64;
+  var GROUND_X0 = -330, GROUND_X1 = 490, GROUND_Z0 = -140;
+  var EARTH_TOP = -4, EARTH_BOTTOM = -112;
+
+  // ---------------------------------------------------------------- грунт
+  var soilLayers = [
+    { c: 0x6f5f47, h: 10 },
+    { c: 0x8d7758, h: 20 },
+    { c: 0x9d8d72, h: 26 },
+    { c: 0x74746c, h: 60 }
+  ];
+  var soilMats = soilLayers.map(function (L) {
+    return new THREE.MeshStandardMaterial({ color: L.c, roughness: 1, metalness: 0 });
+  });
+  var earthGroup = new THREE.Group();
+  scene.add(earthGroup);
+
+  function earthBlock(x0, x1, z0, z1, yTop, yBottom) {
+    var y = yTop;
+    for (var i = 0; i < soilLayers.length && y > yBottom + 0.01; i++) {
+      var h = Math.min(soilLayers[i].h, y - yBottom);
+      var box = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, h, z1 - z0), soilMats[i]);
+      box.position.set((x0 + x1) / 2, y - h / 2, (z0 + z1) / 2);
+      earthGroup.add(box);
+      y -= h;
+    }
+  }
+
+  earthBlock(GROUND_X0, HALL_X0, GROUND_Z0, CUT_Z, EARTH_TOP, EARTH_BOTTOM);
+  earthBlock(HALL_X1, GROUND_X1, GROUND_Z0, CUT_Z, EARTH_TOP, EARTH_BOTTOM);
+  earthBlock(HALL_X0, HALL_X1, GROUND_Z0, HALL_Z0, EARTH_TOP, EARTH_BOTTOM);
+  earthBlock(HALL_X0, HALL_X1, HALL_Z0, CUT_Z, HALL_FLOOR - 4, EARTH_BOTTOM);
+
+  // бетонное перекрытие: на нём стоит город, под ним — резервуар
+  var concreteMat = new THREE.MeshStandardMaterial({ color: 0xb3aea4, roughness: 0.92 });
+  var deck = new THREE.Mesh(
+    new THREE.BoxGeometry(HALL_X1 - HALL_X0 + 10, EARTH_TOP - HALL_CEIL, CUT_Z - HALL_Z0),
+    concreteMat
+  );
+  deck.position.set((HALL_X0 + HALL_X1) / 2, (EARTH_TOP + HALL_CEIL) / 2, (HALL_Z0 + CUT_Z) / 2);
+  earthGroup.add(deck);
+
+  var surfaceMat = new THREE.MeshStandardMaterial({ color: 0x94a08e, roughness: 1 });
+  var surface = new THREE.Mesh(
+    new THREE.BoxGeometry(GROUND_X1 - GROUND_X0, 4, CUT_Z - GROUND_Z0), surfaceMat
+  );
+  surface.position.set((GROUND_X0 + GROUND_X1) / 2, -2, (GROUND_Z0 + CUT_Z) / 2);
+  scene.add(surface);
+
+  // ============================================================ 1. ГОРОД
+  var cityGroup = new THREE.Group();
+  scene.add(cityGroup);
+
+  var asphaltMat = new THREE.MeshStandardMaterial({ color: 0x646a67, roughness: 0.95 });
+  var asphalt = new THREE.Mesh(
+    new THREE.BoxGeometry(CITY_X1 - CITY_X0, 1.4, CUT_Z - CITY_Z0), asphaltMat
+  );
+  asphalt.position.set((CITY_X0 + CITY_X1) / 2, 0.7, (CITY_Z0 + CUT_Z) / 2);
+  cityGroup.add(asphalt);
+
+  // --- АРЫКИ: открытые лотки вдоль улиц
+  var arykStoneMat = new THREE.MeshStandardMaterial({ color: 0xa4a196, roughness: 0.95 });
+  var arykWaterTex = (function () {
+    var c = document.createElement('canvas');
+    c.width = 64; c.height = 8;
+    var g = c.getContext('2d');
+    g.fillStyle = '#3a86ad'; g.fillRect(0, 0, 64, 8);
+    for (var i = 0; i < 16; i++) {
+      g.fillStyle = 'rgba(215,240,255,' + (0.25 + Math.random() * 0.5) + ')';
+      g.fillRect(Math.random() * 64, Math.random() * 8, 6 + Math.random() * 10, 1.6);
+    }
+    var t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.encoding = THREE.sRGBEncoding;
+    return t;
+  })();
+  var arykWaters = [];
+
+  function aryk(alongX, fixed) {
+    var len = alongX ? (CITY_X1 - CITY_X0) : (CUT_Z - CITY_Z0);
+    var cx = alongX ? (CITY_X0 + CITY_X1) / 2 : fixed;
+    var cz = alongX ? fixed : (CITY_Z0 + CUT_Z) / 2;
+    var troughGeo = alongX ? new THREE.BoxGeometry(len, 3.2, 7) : new THREE.BoxGeometry(7, 3.2, len);
+    var trough = new THREE.Mesh(troughGeo, arykStoneMat);
+    trough.position.set(cx, -0.2, cz);
+    cityGroup.add(trough);
+    var tex = arykWaterTex.clone(); tex.needsUpdate = true;
+    tex.repeat.set(len / 14, 1);
+    var wGeo = alongX ? new THREE.BoxGeometry(len - 0.4, 0.9, 4.6)
+                      : new THREE.BoxGeometry(4.6, 0.9, len - 0.4);
+    var w = new THREE.Mesh(wGeo, new THREE.MeshStandardMaterial({
+      map: tex, roughness: 0.15, metalness: 0.1, emissive: 0x14476b, emissiveIntensity: 0.3
+    }));
+    w.position.set(cx, 0.95, cz);
+    cityGroup.add(w);
+    arykWaters.push(tex);
+  }
+  [-70, -32, 6].forEach(function (z) { aryk(true, z); });
+  [-198, -150, -102].forEach(function (x) { aryk(false, x); });
+
+  // --- ЛЮКИ на пересечениях арыков + стволы колодцев в резервуар
+  var manholeMat = new THREE.MeshStandardMaterial({ color: 0x565c60, roughness: 0.55, metalness: 0.7 });
+  var shaftMat = new THREE.MeshStandardMaterial({
+    color: 0x968f84, roughness: 0.9, side: THREE.DoubleSide
+  });
+  [[-198, -32], [-150, -70], [-150, 6], [-102, -32]].forEach(function (p) {
+    var lid = new THREE.Mesh(new THREE.CylinderGeometry(5.4, 5.4, 1.6, 26), manholeMat);
+    lid.position.set(p[0], 1.6, p[1]);
+    cityGroup.add(lid);
+    for (var r = 0; r < 3; r++) {
+      var slot = new THREE.Mesh(
+        new THREE.BoxGeometry(7.6, 0.6, 1),
+        new THREE.MeshStandardMaterial({ color: 0x23282c, roughness: 0.9 })
+      );
+      slot.position.set(p[0], 2.4, p[1] - 1.7 + r * 1.7);
+      cityGroup.add(slot);
+    }
+    var shaftH = 2 - (HALL_CEIL - 6);
+    var shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(4.5, 4.5, shaftH, 20, 1, true), shaftMat
+    );
+    shaft.position.set(p[0], 2 - shaftH / 2, p[1]);
+    cityGroup.add(shaft);
+  });
+
+  // --- ЗДАНИЯ
+  function windowTexture() {
+    var c = document.createElement('canvas');
+    c.width = 64; c.height = 128;
+    var ctx = c.getContext('2d');
+    ctx.fillStyle = '#141a22';
+    ctx.fillRect(0, 0, 64, 128);
+    for (var y = 0; y < 10; y++) {
+      for (var x = 0; x < 4; x++) {
+        if (Math.random() < 0.42) continue;
+        var warm = Math.random();
+        ctx.fillStyle = warm > 0.7 ? '#ffd9a0' : (warm > 0.35 ? '#cfe4ff' : '#8fb6e8');
+        ctx.globalAlpha = rand(0.45, 1);
+        ctx.fillRect(6 + x * 14, 6 + y * 12, 8, 7);
+      }
+    }
+    var t = new THREE.CanvasTexture(c);
+    t.encoding = THREE.sRGBEncoding;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  }
+  var winTex = [windowTexture(), windowTexture(), windowTexture(), windowTexture()];
+  var facadeColors = [0xc3c8cd, 0xb2bcc5, 0xcec9be, 0xa3aeb9, 0xd6d1c6];
+  var buildingMats = [];
+
+  [[-232, -204], [-194, -158], [-146, -110], [-98, -52]].forEach(function (bx) {
+    [[-92, -76], [-64, -38], [-26, 2]].forEach(function (bz) {
+      var n = 3 + Math.floor(Math.random() * 2);
+      for (var k = 0; k < n; k++) {
+        var w = rand(7, 12), d = rand(7, 12);
+        var ox = rand(bx[0] + w / 2, bx[1] - w / 2);
+        var oz = rand(bz[0] + d / 2, bz[1] - d / 2);
+        var central = 1 - Math.min(Math.abs(ox + 150) / 95, 1);
+        var h = rand(12, 26) + central * rand(12, 62);
+        var tex = winTex[Math.floor(Math.random() * 4)].clone();
+        tex.needsUpdate = true;
+        tex.repeat.set(Math.max(1, Math.round(w / 6)), Math.max(1, Math.round(h / 7)));
+        var mat = new THREE.MeshStandardMaterial({
+          color: facadeColors[Math.floor(Math.random() * facadeColors.length)],
+          roughness: 0.7, metalness: 0.12,
+          map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0
+        });
+        buildingMats.push(mat);
+        var b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+        b.position.set(ox, h / 2 + 1.4, oz);
+        cityGroup.add(b);
+        var roof = new THREE.Mesh(
+          new THREE.BoxGeometry(w + 1.4, 1.1, d + 1.4),
+          new THREE.MeshStandardMaterial({ color: 0x7b838c, roughness: 0.85 })
+        );
+        roof.position.set(ox, h + 2, oz);
+        cityGroup.add(roof);
+      }
+    });
+  });
+
+  // --- ДОЖДЬ
+  var RAIN_N = 3500;
+  var rainGeo = new THREE.BufferGeometry();
+  var rainPos = new Float32Array(RAIN_N * 3);
+  var rainSpeed = new Float32Array(RAIN_N);
+  for (var i = 0; i < RAIN_N; i++) {
+    rainPos[i * 3] = rand(CITY_X0 - 10, CITY_X1 + 20);
+    rainPos[i * 3 + 1] = rand(0, 140);
+    rainPos[i * 3 + 2] = rand(CITY_Z0 - 10, CUT_Z);
+    rainSpeed[i] = rand(1.2, 2.6);
+  }
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+  var rainMat = new THREE.PointsMaterial({
+    color: 0x86bde8, size: 1.1, transparent: true, opacity: 0.4, depthWrite: false
+  });
+  scene.add(new THREE.Points(rainGeo, rainMat));
+
+  addLabel('1 — ГОРОД · АРЫКИ · ЛЮКИ', 'дождь с крыш и улиц уходит в арыки', '#2a8fd8', -150, 112, -34);
+
+  // ================================================ 2. РЕЗЕРВУАР ПОД ГОРОДОМ
+  var hallGroup = new THREE.Group();
+  scene.add(hallGroup);
+
+  var hallFloor = new THREE.Mesh(
+    new THREE.BoxGeometry(HALL_X1 - HALL_X0, 4, CUT_Z - HALL_Z0),
+    new THREE.MeshStandardMaterial({ color: 0x928e85, roughness: 0.95 })
+  );
+  hallFloor.position.set((HALL_X0 + HALL_X1) / 2, HALL_FLOOR - 2, (HALL_Z0 + CUT_Z) / 2);
+  hallGroup.add(hallFloor);
+
+  var pillarMat = new THREE.MeshStandardMaterial({ color: 0xbdb8ae, roughness: 0.9 });
+  var pillarCapMat = new THREE.MeshStandardMaterial({ color: 0x96918a, roughness: 0.95 });
+  var pillarH = HALL_CEIL - HALL_FLOOR;
+  for (var px = HALL_X0 + 18; px < HALL_X1 - 8; px += 25) {
+    for (var pz = HALL_Z0 + 16; pz < CUT_Z - 6; pz += 26) {
+      var pil = new THREE.Mesh(new THREE.BoxGeometry(7.5, pillarH, 7.5), pillarMat);
+      pil.position.set(px, HALL_FLOOR + pillarH / 2, pz);
+      hallGroup.add(pil);
+      var cap = new THREE.Mesh(new THREE.BoxGeometry(12, 4, 12), pillarCapMat);
+      cap.position.set(px, HALL_CEIL - 2, pz);
+      hallGroup.add(cap);
+      var base = new THREE.Mesh(new THREE.BoxGeometry(11, 3, 11), pillarCapMat);
+      base.position.set(px, HALL_FLOOR + 1.5, pz);
+      hallGroup.add(base);
+    }
+  }
+
+  var waterUniforms = { uTime: { value: 0 } };
+  var waterMat = new THREE.ShaderMaterial({
+    uniforms: waterUniforms, transparent: true, side: THREE.DoubleSide,
+    vertexShader: [
+      'uniform float uTime; varying float vW; varying vec2 vUv;',
+      'void main(){ vUv = uv; vec3 p = position;',
+      '  float w = sin(p.x*0.13 + uTime*1.2)*0.8 + cos(p.y*0.17 - uTime*0.9)*0.7;',
+      '  p.z += w; vW = w;',
+      '  gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.0); }'
+    ].join('\n'),
+    fragmentShader: [
+      'varying float vW; varying vec2 vUv;',
+      'void main(){',
+      '  vec3 deep = vec3(0.06,0.27,0.40);',
+      '  vec3 top  = vec3(0.30,0.66,0.82);',
+      '  vec3 col = mix(deep, top, clamp(vW*0.4+0.5,0.0,1.0));',
+      '  col += 0.10 * smoothstep(0.75,1.0,sin(vUv.x*70.0+vW*3.0));',
+      '  gl_FragColor = vec4(col, 0.9); }'
+    ].join('\n')
+  });
+  var waterSurface = new THREE.Mesh(
+    new THREE.PlaneGeometry(HALL_X1 - HALL_X0 - 1, CUT_Z - HALL_Z0 - 1, 80, 60), waterMat
+  );
+  waterSurface.rotation.x = -Math.PI / 2;
+  waterSurface.position.set((HALL_X0 + HALL_X1) / 2, WATER_Y, (HALL_Z0 + CUT_Z) / 2);
+  hallGroup.add(waterSurface);
+
+  var hallLights = [];
+  [[-196, -50], [-196, 4], [-150, -24], [-104, -50], [-104, 4]].forEach(function (p) {
+    var pl = new THREE.PointLight(0xcfe8ff, 1.0, 115, 2);
+    pl.position.set(p[0], HALL_CEIL - 6, p[1]);
+    hallGroup.add(pl);
+    hallLights.push(pl);
+    var bulb = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 1, 4),
+      new THREE.MeshBasicMaterial({ color: 0xeaf6ff })
+    );
+    bulb.position.set(p[0], HALL_CEIL - 3.2, p[1]);
+    hallGroup.add(bulb);
+  });
+
+  addLabel('2 — РЕЗЕРВУАР ПОД ГОРОДОМ', 'вода из люков · отстаивание', '#0e9bd6', -142, 46, -34);
+
+  // ============================================================ СТАНЦИЯ ОЧИСТКИ
+  var plantGroup = new THREE.Group();
+  scene.add(plantGroup);
+
+  var steelMat = new THREE.MeshStandardMaterial({ color: 0xd8dee4, roughness: 0.28, metalness: 0.85 });
+  var frameMat = new THREE.MeshStandardMaterial({ color: 0x5b6a78, roughness: 0.6, metalness: 0.5 });
+  var glassMat = new THREE.MeshStandardMaterial({
+    color: 0xe3eff8, roughness: 0.05, metalness: 0.05,
+    transparent: true, opacity: 0.26, side: THREE.DoubleSide
+  });
+
+  var platform = new THREE.Mesh(
+    new THREE.BoxGeometry(430, 4, 84),
+    new THREE.MeshStandardMaterial({ color: 0x8d938a, roughness: 0.95 })
+  );
+  platform.position.set(235, 2.2, -22);
+  plantGroup.add(platform);
+
+  function pipe(points, radius, color) {
+    var curve = new THREE.CatmullRomCurve3(points.map(function (p) {
+      return new THREE.Vector3(p[0], p[1], p[2]);
+    }));
+    var m = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 80, radius || 2, 14, false),
+      new THREE.MeshStandardMaterial({ color: color || 0xa8b4bf, roughness: 0.35, metalness: 0.75 })
+    );
+    plantGroup.add(m);
+    return m;
+  }
+
+  function tank(x, z, r, h, waterColor, frac) {
+    var g = new THREE.Group();
+    g.position.set(x, 0, z);
+    plantGroup.add(g);
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 36, 1, true), glassMat));
+    var ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.7, 8, 36), frameMat);
+    ring.rotation.x = Math.PI / 2; ring.position.y = h / 2 + 4; g.add(ring);
+    var bottom = new THREE.Mesh(new THREE.CylinderGeometry(r + 1, r + 1, 8, 36), frameMat);
+    bottom.position.y = 4; g.add(bottom);
+    var wh = h * frac;
+    var w = new THREE.Mesh(
+      new THREE.CylinderGeometry(r - 0.4, r - 0.4, wh, 36),
+      new THREE.MeshStandardMaterial({
+        color: waterColor, roughness: 0.12, metalness: 0.2,
+        transparent: true, opacity: 0.75, emissive: waterColor, emissiveIntensity: 0.15
+      })
+    );
+    w.position.y = 8 + wh / 2;
+    g.add(w);
+    g.userData.water = w;
+    g.userData.baseY = w.position.y;
+    return g;
+  }
+
+  function pumpUnit(x, z, color) {
+    var g = new THREE.Group();
+    g.position.set(x, 0, z);
+    plantGroup.add(g);
+    var body = new THREE.Mesh(new THREE.BoxGeometry(14, 10, 14), frameMat);
+    body.position.y = 9; g.add(body);
+    var motor = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.5, 13, 22),
+      new THREE.MeshStandardMaterial({ color: color, roughness: 0.35, metalness: 0.75 }));
+    motor.rotation.z = Math.PI / 2; motor.position.y = 18; g.add(motor);
+    var fan = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.4, 3, 12),
+      new THREE.MeshStandardMaterial({ color: 0x333f4a, roughness: 0.5, metalness: 0.6 }));
+    fan.rotation.z = Math.PI / 2; fan.position.set(-8, 18, 0); g.add(fan);
+    g.userData.fan = fan;
+    return g;
+  }
+
+  function cartridge(x, z, beds) {
+    var g = new THREE.Group();
+    g.position.set(x, 0, z);
+    plantGroup.add(g);
+    var R = 8, H = 40;
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(R, R, H, 32, 1, true), glassMat));
+    var head = new THREE.Mesh(new THREE.CylinderGeometry(R + 1, R + 1, 5, 32), steelMat);
+    head.position.y = 10 + H; g.add(head);
+    var foot = new THREE.Mesh(new THREE.CylinderGeometry(R + 1.5, R + 1.5, 10, 32), frameMat);
+    foot.position.y = 5; g.add(foot);
+    var y = 11;
+    beds.forEach(function (bd) {
+      var m = new THREE.Mesh(
+        new THREE.CylinderGeometry(R - 0.6, R - 0.6, bd.h, 32),
+        new THREE.MeshStandardMaterial({ color: bd.c, roughness: 1 })
+      );
+      m.position.y = y + bd.h / 2;
+      g.add(m);
+      y += bd.h;
+    });
+    return g;
+  }
+
+  var intakePump = pumpUnit(-20, -22, 0x3f7fb8);
+  var tank1 = tank(45, -22, 20, 46, 0x7c8459, 0.62);
+  var feedPump = pumpUnit(100, -22, 0x2f9e6f);
+  cartridge(150, -42, [{ c: 0x9b968a, h: 8 }, { c: 0xcbb98d, h: 12 }, { c: 0xe4d8b4, h: 12 }]);
+  cartridge(150, -4, [{ c: 0x434950, h: 14 }, { c: 0x1c2025, h: 16 }]);
+  var hpPump = pumpUnit(205, -22, 0xc25c44);
+
+  var memGroup = new THREE.Group();
+  memGroup.position.set(262, 0, -22);
+  plantGroup.add(memGroup);
+  var memSkid = new THREE.Mesh(new THREE.BoxGeometry(52, 4, 42), frameMat);
+  memSkid.position.y = 7; memGroup.add(memSkid);
+  for (var mrow = 0; mrow < 2; mrow++) {
+    for (var mcol = 0; mcol < 3; mcol++) {
+      var v = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.4, 44, 24), steelMat);
+      v.rotation.z = Math.PI / 2;
+      v.position.set(0, 15 + mrow * 11, -12 + mcol * 12);
+      memGroup.add(v);
+      [-22.5, 22.5].forEach(function (ex) {
+        var cap = new THREE.Mesh(new THREE.CylinderGeometry(4.9, 4.9, 2.6, 24),
+          new THREE.MeshStandardMaterial({ color: 0x2f6ea8, roughness: 0.3, metalness: 0.7 }));
+        cap.rotation.z = Math.PI / 2;
+        cap.position.set(ex, 15 + mrow * 11, -12 + mcol * 12);
+        memGroup.add(cap);
+      });
+    }
+  }
+  var cutaway = new THREE.Group();
+  cutaway.position.set(0, 50, 0);
+  memGroup.add(cutaway);
+  cutaway.add(new THREE.Mesh(new THREE.CylinderGeometry(7, 7, 32, 32, 1, true), glassMat));
+  for (var sp = 0; sp < 6; sp++) {
+    var layer = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.4 + sp * 0.9, 1.4 + sp * 0.9, 30, 32, 1, true),
+      new THREE.MeshStandardMaterial({
+        color: sp % 2 ? 0x2e8fd0 : 0xeef4f9, roughness: 0.6,
+        side: THREE.DoubleSide, transparent: true, opacity: 0.55
+      })
+    );
+    layer.rotation.z = Math.PI / 2;
+    cutaway.add(layer);
+  }
+  var memCore = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 36, 16),
+    new THREE.MeshStandardMaterial({ color: 0x1d5c8f, roughness: 0.4, metalness: 0.6 }));
+  memCore.rotation.z = Math.PI / 2;
+  cutaway.add(memCore);
+
+  var tank2 = tank(330, -22, 18, 44, 0x2fa7d8, 0.55);
+
+  var uvGroup = new THREE.Group();
+  uvGroup.position.set(395, 0, -22);
+  plantGroup.add(uvGroup);
+  var uvSkid = new THREE.Mesh(new THREE.BoxGeometry(38, 4, 34), frameMat);
+  uvSkid.position.y = 7; uvGroup.add(uvSkid);
+  var uvLamps = [];
+  for (var u = 0; u < 2; u++) {
+    var zp = -8 + u * 16;
+    var chamber = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 34, 32, 1, true), glassMat);
+    chamber.rotation.z = Math.PI / 2; chamber.position.set(0, 22, zp);
+    uvGroup.add(chamber);
+    [-17, 17].forEach(function (ex) {
+      var fl = new THREE.Mesh(new THREE.CylinderGeometry(6.4, 6.4, 3, 28), frameMat);
+      fl.rotation.z = Math.PI / 2; fl.position.set(ex, 22, zp);
+      uvGroup.add(fl);
+    });
+    var lamp = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 30, 20),
+      new THREE.MeshBasicMaterial({ color: 0xb07dff }));
+    lamp.rotation.z = Math.PI / 2; lamp.position.set(0, 22, zp);
+    uvGroup.add(lamp);
+    var glow = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 30, 20, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x9b5cff, transparent: true, opacity: 0.3, side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending, depthWrite: false
+      }));
+    glow.rotation.z = Math.PI / 2; glow.position.set(0, 22, zp);
+    uvGroup.add(glow);
+    var pl2 = new THREE.PointLight(0xa96cff, 1.8, 90, 2);
+    pl2.position.set(0, 22, zp);
+    uvGroup.add(pl2);
+    uvLamps.push({ lamp: lamp, glow: glow, light: pl2, phase: u * 1.9 });
+  }
+  var uvCab = new THREE.Mesh(new THREE.BoxGeometry(6, 16, 10), frameMat);
+  uvCab.position.set(14, 16, 12);
+  uvGroup.add(uvCab);
+
+  var recircPump = pumpUnit(362, -56, 0x8a6fd0);
+
+  // подписи станции
+  addLabel('БАК №1 · СЫРАЯ ВОДА', 'после отстаивания в резервуаре', '#8a7a3a', 45, 78, -22);
+  addLabel('НАСОС ПОДАЧИ', 'ваша помпа из бака №1', '#17a06a', 100, 46, -22);
+  addLabel('3 — ПРЕДФИЛЬТРЫ', 'сетка · песок · уголь — ДО мембраны', '#2f9e63', 150, 92, -22);
+  addLabel('НАСОС ВЫСОКОГО ДАВЛЕНИЯ', 'напор для мембраны', '#cf6a4a', 205, 46, -22);
+  addLabel('4 — МЕМБРАНА', 'ультрафильтрация 0,01 мкм', '#0e8f9e', 262, 76, -22);
+  addLabel('БАК №2 · ЧИСТАЯ ВОДА', 'пермеат после мембраны', '#0d86b8', 330, 76, -22);
+  addLabel('5 — УФ-ЛАМПА', '254 нм · последняя ступень', '#8e5cf0', 395, 62, -22);
+  addLabel('НАСОС РЕЦИРКУЛЯЦИИ', 'гоняет воду бак №2 ⇄ УФ', '#7d68d6', 362, 38, -56);
+  addLabel('→ В ГОРОД', 'питьевая вода', '#0f9ac0', 455, 40, -22);
+
+  // трубы по цепочке
+  pipe([[-72, -60, -22], [-42, -42, -22], [-26, 0, -22], [-20, 20, -22]], 2.4);
+  pipe([[-14, 22, -22], [10, 26, -22], [30, 30, -22]], 2.2);
+  pipe([[62, 22, -22], [86, 20, -22], [96, 20, -22]], 2.2);
+  pipe([[106, 20, -22], [126, 24, -38], [142, 28, -42]], 2.0);
+  pipe([[150, 56, -42], [150, 62, -22], [150, 56, -4]], 1.8);
+  pipe([[158, 22, -4], [182, 20, -14], [198, 20, -22]], 2.0);
+  pipe([[212, 20, -22], [232, 20, -22], [240, 18, -22]], 2.0);
+  pipe([[285, 20, -22], [306, 24, -22], [316, 30, -22]], 2.0);
+  pipe([[348, 20, -22], [372, 22, -22], [380, 22, -22]], 2.0);
+  pipe([[411, 22, -22], [434, 20, -22], [452, 16, -22]], 2.0);
+  pipe([[286, 14, -22], [302, 10, -50], [304, 5, -60]], 1.5, 0xa08878);   // концентрат
+  pipe([[334, 14, -40], [342, 12, -56], [354, 14, -56]], 1.5, 0x8478bd);  // рециркуляция
+  pipe([[370, 16, -56], [394, 14, -48], [398, 16, -36]], 1.5, 0x8478bd);
+  pipe([[456, 14, -24], [400, 10, -74], [100, 8, -100], [-120, 6, -114], [-165, 5, -104]], 2.2);
+
+  // ============================================================ ПОТОК ВОДЫ
+  var flowCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-196, 46, -52),
+    new THREE.Vector3(-192, 3, -42),
+    new THREE.Vector3(-172, 2.5, -32),
+    new THREE.Vector3(-150, 2, -32),
+    new THREE.Vector3(-150, -10, -32),
+    new THREE.Vector3(-150, -50, -32),
+    new THREE.Vector3(-128, -62, -28),
+    new THREE.Vector3(-95, -62, -24),
+    new THREE.Vector3(-72, -58, -22),
+    new THREE.Vector3(-30, -20, -22),
+    new THREE.Vector3(-18, 20, -22),
+    new THREE.Vector3(20, 28, -22),
+    new THREE.Vector3(45, 26, -22),
+    new THREE.Vector3(90, 21, -22),
+    new THREE.Vector3(130, 26, -40),
+    new THREE.Vector3(150, 36, -42),
+    new THREE.Vector3(150, 44, -22),
+    new THREE.Vector3(150, 32, -4),
+    new THREE.Vector3(186, 20, -16),
+    new THREE.Vector3(212, 20, -22),
+    new THREE.Vector3(262, 20, -22),
+    new THREE.Vector3(312, 28, -22),
+    new THREE.Vector3(330, 26, -22),
+    new THREE.Vector3(378, 22, -22),
+    new THREE.Vector3(395, 22, -22),
+    new THREE.Vector3(444, 18, -22),
+    new THREE.Vector3(456, 14, -26),
+    new THREE.Vector3(300, 9, -84),
+    new THREE.Vector3(0, 7, -106),
+    new THREE.Vector3(-160, 5, -106)
+  ]);
+
+  var FLOW_N = 1300;
+  var flowGeo = new THREE.BufferGeometry();
+  var flowPos = new Float32Array(FLOW_N * 3);
+  var flowCol = new Float32Array(FLOW_N * 3);
+  var flowT = new Float32Array(FLOW_N);
+  for (var q = 0; q < FLOW_N; q++) flowT[q] = Math.random();
+  flowGeo.setAttribute('position', new THREE.BufferAttribute(flowPos, 3));
+  flowGeo.setAttribute('color', new THREE.BufferAttribute(flowCol, 3));
+
+  var dotTex = (function () {
+    var c = document.createElement('canvas');
+    c.width = c.height = 64;
+    var g = c.getContext('2d');
+    var grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grd.addColorStop(0, 'rgba(255,255,255,1)');
+    grd.addColorStop(0.4, 'rgba(255,255,255,0.6)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  })();
+
+  scene.add(new THREE.Points(flowGeo, new THREE.PointsMaterial({
+    size: 3.0, map: dotTex, vertexColors: true, transparent: true,
+    opacity: 0.95, depthWrite: false, sizeAttenuation: true
+  })));
+
+  var stageColors = [
+    { t: 0.00, c: new THREE.Color(0x8a7a52) },
+    { t: 0.17, c: new THREE.Color(0x7d7350) },
+    { t: 0.30, c: new THREE.Color(0x5e6f60) },
+    { t: 0.47, c: new THREE.Color(0x6f8f7a) },
+    { t: 0.57, c: new THREE.Color(0x4fb0a8) },
+    { t: 0.68, c: new THREE.Color(0x35c2e6) },
+    { t: 0.80, c: new THREE.Color(0xa46cff) },
+    { t: 0.88, c: new THREE.Color(0x7ef0e0) },
+    { t: 1.00, c: new THREE.Color(0xaef4ff) }
+  ];
+  var tmpColor = new THREE.Color();
+  function colorAt(t) {
+    for (var i = 1; i < stageColors.length; i++) {
+      if (t <= stageColors[i].t) {
+        var a = stageColors[i - 1], b = stageColors[i];
+        return tmpColor.copy(a.c).lerp(b.c, (t - a.t) / (b.t - a.t));
+      }
+    }
+    return tmpColor.copy(stageColors[stageColors.length - 1].c);
+  }
+
+  // ============================================================ ЭТАПЫ
+  var views = {
+    overview: { pos: [-60, 300, 640], look: [110, -10, -30] },
+    city:     { pos: [-212, 116, 176], look: [-140, 18, -40] },
+    tanks:    { pos: [-188, -30, 132], look: [-118, -58, -40] },
+    pre:      { pos: [78, 86, 122],    look: [150, 28, -24] },
+    membrane: { pos: [190, 70, 116],   look: [264, 24, -22] },
+    clean:    { pos: [268, 72, 132],   look: [340, 24, -24] },
+    uv:       { pos: [334, 54, 100],   look: [398, 22, -22] }
+  };
+
+  var OVERVIEW_SPAN = 900;
+  var overviewDir = new THREE.Vector3(-0.24, 0.44, 0.86).normalize();
+  function fitOverview() {
+    var look = new THREE.Vector3(110, -10, -30);
+    var vFov = THREE.MathUtils.degToRad(camera.fov);
+    var hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+    var dist = THREE.MathUtils.clamp((OVERVIEW_SPAN / 2) / Math.tan(hFov / 2) * 1.05, 560, 1550);
+    var p = look.clone().add(overviewDir.clone().multiplyScalar(dist));
+    views.overview.pos = [p.x, p.y, p.z];
+  }
+
+  var tween = null;
+  function goTo(name, dur) {
+    if (name === 'overview') fitOverview();
+    var v = views[name];
+    if (!v) return;
+    tween = {
+      t: 0, dur: dur || 1.6,
+      fromPos: camera.position.clone(),
+      toPos: new THREE.Vector3(v.pos[0], v.pos[1], v.pos[2]),
+      fromLook: controls.target.clone(),
+      toLook: new THREE.Vector3(v.look[0], v.look[1], v.look[2])
+    };
+  }
+
+  var currentStage = 'overview';
+
+  function setStage(name) {
+    if (!views[name]) return;
+    currentStage = name;
+    goTo(name);
+    Array.prototype.forEach.call(document.querySelectorAll('.nav button'), function (b) {
+      b.classList.toggle('on', b.dataset.view === name);
+    });
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('.nav button'), function (b) {
+    b.addEventListener('click', function () { setStage(b.dataset.view); });
+  });
+
+  // ---------------------------------------------------------------- базовая дневная тема
+  function applyTheme() {
+    scene.background = skyDay;
+    scene.fog.color.setHex(0xbdd6ea);
+    scene.fog.density = 0.00055;
+    hemi.color.setHex(0xcfe4f7);
+    hemi.groundColor.setHex(0x59564c);
+    hemi.intensity = 1.0;
+    sun.color.setHex(0xfff2df);
+    sun.intensity = 1.5;
+    fillLight.intensity = 0.45;
+    renderer.toneMappingExposure = 1.05;
+    buildingMats.forEach(function (m) { m.emissiveIntensity = 0; });
+    rainMat.opacity = 0.4;
+    rainMat.color.setHex(0x86bde8);
+    hallLights.forEach(function (l) { l.intensity = 1.0; });
+    surfaceMat.color.setHex(0x94a08e);
+    asphaltMat.color.setHex(0x646a67);
+  }
+
+  // ============================================================ АНИМАЦИЯ
+  var clock = new THREE.Clock();
+  var vTmp = new THREE.Vector3();
+  function easeInOut(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+
+  function animate() {
+    requestAnimationFrame(animate);
+    var dt = Math.min(clock.getDelta(), 0.05);
+    var time = clock.elapsedTime;
+
+    var rp = rainGeo.attributes.position.array;
+    for (var i = 0; i < RAIN_N; i++) {
+      rp[i * 3 + 1] -= rainSpeed[i] * dt * 60;
+      rp[i * 3] += dt * 5;
+      if (rp[i * 3 + 1] < 0) {
+        rp[i * 3 + 1] = rand(105, 150);
+        rp[i * 3] = rand(CITY_X0 - 10, CITY_X1 + 10);
+        rp[i * 3 + 2] = rand(CITY_Z0 - 10, CUT_Z);
+      }
+    }
+    rainGeo.attributes.position.needsUpdate = true;
+
+    arykWaters.forEach(function (t) { t.offset.x -= dt * 0.5; });
+
+    waterUniforms.uTime.value = time;
+    waterSurface.position.y = WATER_Y + Math.sin(time * 0.35) * 1.6;
+
+    [tank1, tank2].forEach(function (t, idx) {
+      t.userData.water.position.y = t.userData.baseY + Math.sin(time * 0.6 + idx * 1.7) * 0.9;
+    });
+
+    [intakePump, feedPump, hpPump, recircPump].forEach(function (p, idx) {
+      p.userData.fan.rotation.x += dt * (9 + idx * 3);
+    });
+
+    uvLamps.forEach(function (u) {
+      var f = 0.84 + Math.sin(time * 7 + u.phase) * 0.06 + Math.sin(time * 23 + u.phase) * 0.03;
+      u.light.intensity = 1.9 * f;
+      u.glow.material.opacity = 0.26 * f + 0.08;
+    });
+
+    cutaway.rotation.x = time * 0.25;
+
+    var fp = flowGeo.attributes.position.array;
+    var fc = flowGeo.attributes.color.array;
+    for (var j = 0; j < FLOW_N; j++) {
+      flowT[j] += dt * 0.026;
+      if (flowT[j] > 1) flowT[j] -= 1;
+      flowCurve.getPoint(flowT[j], vTmp);
+      fp[j * 3] = vTmp.x + Math.sin(j * 12.9 + time * 2) * 1.5;
+      fp[j * 3 + 1] = vTmp.y + Math.cos(j * 7.3 + time * 2.4) * 1.5;
+      fp[j * 3 + 2] = vTmp.z + Math.sin(j * 3.1 + time * 1.7) * 1.5;
+      var col = colorAt(flowT[j]);
+      fc[j * 3] = col.r; fc[j * 3 + 1] = col.g; fc[j * 3 + 2] = col.b;
+    }
+    flowGeo.attributes.position.needsUpdate = true;
+    flowGeo.attributes.color.needsUpdate = true;
+
+    if (tween) {
+      tween.t += dt / tween.dur;
+      var k = easeInOut(Math.min(tween.t, 1));
+      camera.position.lerpVectors(tween.fromPos, tween.toPos, k);
+      controls.target.lerpVectors(tween.fromLook, tween.toLook, k);
+      if (tween.t >= 1) tween = null;
+    }
+
+    controls.update();
+    renderer.render(scene, camera);
+  }
+
+  window.addEventListener('resize', function () {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    if (currentStage === 'overview' && !tween) goTo('overview', 0.5);
+  });
+
+
+  applyTheme();
+  setStage('overview');
+  if (tween) tween.dur = 3.0;
+  animate();
+})();
+
+  </script>
+</body>
+</html>
